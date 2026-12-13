@@ -97,7 +97,10 @@ namespace IfzCoop
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "AssignWorkers", nameof(BlockAlwaysWhenPuppet));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "AssignWorker", nameof(BlockAlwaysWhenPuppet));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "FindWork", nameof(BlockAlwaysWhenPuppet));
-            TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "ReplaceDeadWorker", nameof(BlockAlwaysWhenPuppet));
+            // Spiel-Update 2026-12-13: ReplaceDeadWorker heißt jetzt ReplaceMissingWorker (auch für kranke Arbeiter)
+            TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController),
+                AccessTools.Method(typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "ReplaceMissingWorker") != null ? "ReplaceMissingWorker" : "ReplaceDeadWorker",
+                nameof(BlockAlwaysWhenPuppet));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "UnsuspendWork", nameof(BlockAlwaysWhenPuppet));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "SuspendWork", nameof(BlockWhenPuppet));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "OnPriorityChange", nameof(BlockAlwaysWhenPuppet));
