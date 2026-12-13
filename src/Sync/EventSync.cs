@@ -863,7 +863,9 @@ namespace IfzCoop.Sync
                 }
                 else if (line.StartsWith("markers=", StringComparison.Ordinal))
                 {
-                    var markers = Markers(c).OrderBy(x => x.Id, StringComparer.Ordinal).ToList();
+                    // Je Kennung nur einmal: das Spiel legt einen Marker doppelt an, wenn dieselbe Funk-Aktion zweimal läuft
+                    // (Antwort-Schleife im Dialog). Der Gast hat ihn einmal – ohne das hier schlug die Prüfsumme alle 20 s an.
+                    var markers = Markers(c).GroupBy(x => x.Id).Select(g => g.First()).OrderBy(x => x.Id, StringComparer.Ordinal).ToList();
                     yield return "markers=" + markers.Count + " " + string.Join(" ", markers.Select(x => x.Id + (x.Visible ? "" : "(v)")));
                 }
                 else

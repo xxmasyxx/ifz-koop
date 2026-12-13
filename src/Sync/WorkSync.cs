@@ -55,6 +55,10 @@ namespace IfzCoop.Sync
         public int Assigned { get; private set; }
         public int Unassigned { get; private set; }
         public int AssignFailed { get; private set; }
+        public int LimitsFixed { get; private set; }
+        private readonly Dictionary<string, int> _hostLimits = new Dictionary<string, int>();
+        private static readonly AccessTools.FieldRef<WorkBase, int> InitialMaxField =
+            AccessTools.FieldRefAccess<WorkBase, int>("_initialMaxWorkers");
         public int MissingWorks { get; private set; }
         public int RequestsSent { get; private set; }
         public int RequestsDone { get; private set; }
@@ -194,6 +198,8 @@ namespace IfzCoop.Sync
             public bool Alarm;
             public List<KeyValuePair<int, int>> Emp = new List<KeyValuePair<int, int>>();
             public List<(string key, int prio, int max, bool susp, List<string> ids)> Works = new List<(string, int, int, bool, List<string>)>();
+            /// <summary>Obergrenze (InitialMaxWorkers) je Arbeit, gleiche Reihenfolge wie Works.</summary>
+            public List<int> Limits = new List<int>();
 
             public string Sig()
             {
@@ -221,7 +227,10 @@ namespace IfzCoop.Sync
                 foreach (var kv in wc.EmploymentPriorities.OrderBy(k => (int)k.Key))
                     s.Emp.Add(new KeyValuePair<int, int>((int)kv.Key, kv.Value));
             foreach (var kv in Keyed())
+            {
                 s.Works.Add((kv.Key, kv.Value.Priority, kv.Value.MaxWorkers, kv.Value.IsSuspended, WorkerIds(kv.Value).ToList()));
+                s.Limits.Add(kv.Value.InitialMaxWorkers);
+            }
             return s;
         }
 
@@ -261,6 +270,9 @@ namespace IfzCoop.Sync
                     w.Write(x.ids.Count);
                     foreach (var id in x.ids) w.Write(id);
                 }
+                // Anhang (ab 0.27.21): Obergrenzen. Ältere Gäste lesen ihn einfach nicht.
+                w.Write(s.Limits.Count);
+                foreach (var l in s.Limits) w.Write(l);
             }));
         }
 
@@ -494,6 +506,7 @@ namespace IfzCoop.Sync
             if (nw < 0 || nw > 20000)
                 throw new InvalidDataException("zu viele Arbeiten");
             var host = new Dictionary<string, (int prio, int max, bool susp, List<string> ids)>();
+            var order = new List<string>(nw);
             for (int i = 0; i < nw; i++)
             {
                 string key = r.ReadString();
@@ -506,6 +519,15 @@ namespace IfzCoop.Sync
                 var ids = new List<string>(n);
                 for (int j = 0; j < n; j++) ids.Add(r.ReadString());
                 host[key] = (prio, max, susp, ids);
+                order.Add(key);
+            }
+            // Anhang (ab 0.27.21): Obergrenze je Arbeit. Bei Gebieten zählte der Gast sie selbst und kam auf andere Werte
+            // (Test 2026-12-13: Host 50/50, Gast 50/19) – Tooltip und Plus-Knopf stimmten dann nicht.
+            _hostLimits.Clear();
+            if (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                int nl = r.ReadInt32();
+                for (int i = 0; i < nl && i < order.Count; i++) _hostLimits[order[i]] = r.ReadInt32();
             }
 
             _last = (alarm, emp, host);
@@ -588,6 +610,10 @@ namespace IfzCoop.Sync
                 {
                     if (h.susp) wc.SuspendWork(w);
                     else w.IsSuspended = false;
+                }
+                if (_hostLimits.TryGetValue(kv.Key, out int limit) && w.InitialMaxWorkers != limit)
+                {
+                    try { InitialMaxField(w) = limit; LimitsFixed++; } catch { }
                 }
                 if (w.MaxWorkers != h.max)
                     w.MaxWorkers = h.max;
@@ -711,6 +737,6 @@ namespace IfzCoop.Sync
         }
 
         public string StatusLine() =>
-            $"workApplied={Applied} reapplied={Reapplied} staleRemoved={StaleRemoved} assigned={Assigned} unassigned={Unassigned} assignFailed={AssignFailed} missingWorks={MissingWorks} requestsSent={RequestsSent} requestsDone={RequestsDone}";
+            $"workApplied={Applied} reapplied={Reapplied} staleRemoved={StaleRemoved} assigned={Assigned} unassigned={Unassigned} assignFailed={AssignFailed} limitsFixed={LimitsFixed} missingWorks={MissingWorks} requestsSent={RequestsSent} requestsDone={RequestsDone}";
     }
 }

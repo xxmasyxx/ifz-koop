@@ -91,6 +91,8 @@ namespace IfzCoop
             // Bevölkerung nur beim Host (Paket I, PopulationSync): keine eigenen Geburten und neuen Arbeiter
             TryPatch(harmony, typeof(Controllers.CharacterLogic.CitizensController), "IncreasePopulation", nameof(BlockWhenPuppet));
             TryPatch(harmony, typeof(Controllers.CharacterLogic.CitizensController), "MakeBabies", nameof(BlockWhenPuppet));
+            // Kinder werden nur beim Host erwachsen (PopulationSync überträgt es). Test 2026-12-13: Host 6 neue Arbeiter, Gast keine.
+            TryPatch(harmony, typeof(Controllers.CharacterLogic.CitizensController), "MatureCitizen", nameof(MatureGuestPrefix));
             TryPatch(harmony, typeof(Gameplay.Units.Player.Workers.WorkersController), "CreateNewWorkers", nameof(BlockWhenPuppet));
             TryPatch(harmony, typeof(Gameplay.Units.Player.Workers.WorkersController), "CreateNewWorkersAsync", nameof(BlockCoroutineWhenPuppet));
             // Arbeitszuteilung nur beim Host (WorkSync): eigene Verteilung des Gastes aus, Klicks gehen an den Host
@@ -984,6 +986,16 @@ namespace IfzCoop
         private static bool BlockWhenPuppet()
         {
             return !Puppet || UnitSync.NetApplying;
+        }
+
+        // CitizensController.MatureCitizen(Character): beim Gast nur über PopulationSync (NetApplying)
+        private static bool MatureGuestPrefix()
+        {
+            var s = Plugin.Instance?.Session;
+            if (s == null || s.Role != Role.Guest || UnitSync.NetApplying)
+                return true;
+            Sync.PopulationSync.UndoChildrenCountDecrement();
+            return false;
         }
 
         // Sperrt beim Gast schon während des Ladens (BlockWhenPuppet greift erst „im Spiel“).

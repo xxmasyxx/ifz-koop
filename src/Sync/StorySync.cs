@@ -424,7 +424,9 @@ namespace IfzCoop.Sync
             }
         }
 
-        private static bool IsRestorable(StateType t) => t == StateType.Idle || t == StateType.Inactive;
+        // Hiding (ab 0.27.21): Infizierte graben sich tagsüber ein. Ohne Abgleich standen sie beim Gast als „normal“ da
+        // (Test 2026-12-13: 20 von 58 Gruppen anders als beim Host) – Zeiger, Warnung und Angreifbarkeit stimmten nicht.
+        private static bool IsRestorable(StateType t) => t == StateType.Idle || t == StateType.Inactive || t == StateType.Hiding;
 
         private static string AffText(FractionAffiliation[] affs) =>
             string.Join(",", affs.Select(a => a.Fraction + ":" + a.Affiliation));

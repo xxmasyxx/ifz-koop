@@ -29,7 +29,8 @@ namespace IfzCoop.Sync
     {
         private const float SendInterval = 1f;
 
-        private enum Kind : byte { Worker = 0, Child = 1, Sick = 2 }
+        // SickChild (ab 0.27.21): krankes Kind. Vorher galt es als „Sick“, und der Gast erfuhr nie, wann es erwachsen wurde.
+        private enum Kind : byte { Worker = 0, Child = 1, Sick = 2, SickChild = 3 }
 
         private readonly Session _session;
         private readonly Dictionary<string, Kind> _sent = new Dictionary<string, Kind>();
@@ -72,7 +73,9 @@ namespace IfzCoop.Sync
             }
         }
 
-        private static Kind KindOf(Character c) => c.IsSick ? Kind.Sick : c.IsChild ? Kind.Child : Kind.Worker;
+        private static Kind KindOf(Character c) => c.IsSick ? (c.IsChild ? Kind.SickChild : Kind.Sick) : c.IsChild ? Kind.Child : Kind.Worker;
+        private static bool IsSickKind(Kind k) => k == Kind.Sick || k == Kind.SickChild;
+        private static bool IsChildKind(Kind k) => k == Kind.Child || k == Kind.SickChild;
 
         // ================================================================ Host
 
@@ -205,7 +208,10 @@ namespace IfzCoop.Sync
                         catch (Exception e) { Plugin.Log.LogWarning($"Bürger {kv.Key} anlegen: {e}"); }
                         continue;
                     }
-                    bool hostSick = kv.Value == Kind.Sick;
+                    // Erwachsen werden bestimmt der Host (beim Gast ist das eigene Altern gesperrt, UnitPatches.MatureGuestPrefix)
+                    if (!IsChildKind(kv.Value) && c.IsChild)
+                        Mature(cc, c);
+                    bool hostSick = IsSickKind(kv.Value);
                     if (hostSick && !c.IsSick && info?.Sickness != null)
                     {
                         c.GetSick(info.Sickness);
@@ -229,6 +235,32 @@ namespace IfzCoop.Sync
         }
 
         public int WorkerListFixed { get; private set; }
+        public int Matured { get; private set; }
+
+        private static readonly System.Reflection.MethodInfo MatureMethod = HarmonyLib.AccessTools.Method(typeof(CitizensController), "MatureCitizen");
+        private static readonly System.Reflection.MethodInfo ChildrenCountSetter = HarmonyLib.AccessTools.PropertySetter(typeof(CitizensController), "ChildrenCount");
+
+        /// <summary>Kind wird erwachsen wie im Spiel (AgeAllCitizens): Zähler herunter, MatureCitizen macht es zum Arbeiter.</summary>
+        private void Mature(CitizensController cc, Character c)
+        {
+            if (MatureMethod == null)
+                return;
+            try
+            {
+                ChildrenCountSetter?.Invoke(null, new object[] { Math.Max(0, CitizensController.ChildrenCount - 1) });
+                MatureMethod.Invoke(cc, new object[] { c });
+                Matured++;
+                Plugin.Log.LogInfo($"IFZCOOP citizen matured {c.Id} {c.Name}");
+            }
+            catch (Exception e) { Plugin.Log.LogWarning($"Bürger {c?.Id} erwachsen: {e.InnerException?.Message ?? e.Message}"); }
+        }
+
+        /// <summary>Gast-Sperre für das eigene Erwachsenwerden: der Aufrufer hat den Kinder-Zähler schon gesenkt, das hier macht es rückgängig.</summary>
+        public static void UndoChildrenCountDecrement()
+        {
+            try { ChildrenCountSetter?.Invoke(null, new object[] { CitizensController.ChildrenCount + 1 }); }
+            catch { }
+        }
 
         private void FixWorkerList(WorkersController wc, Character c, Kind hostKind)
         {
@@ -294,7 +326,7 @@ namespace IfzCoop.Sync
                 foreach (char ch in c.Id + (int)KindOf(c))
                     hash = (hash ^ ch) * 16777619;
             var cc = GameAccess.Game<CitizensController>();
-            return $"population civilians={all.Count} workers={all.Count(c => KindOf(c) == Kind.Worker)} children={all.Count(c => KindOf(c) == Kind.Child)} sick={all.Count(c => KindOf(c) == Kind.Sick)} citizensCount={CitizensController.CitizensCount} hash={hash:x8}";
+            return $"population civilians={all.Count} workers={all.Count(c => KindOf(c) == Kind.Worker)} children={all.Count(c => KindOf(c) == Kind.Child)} sick={all.Count(c => IsSickKind(KindOf(c)))} citizensCount={CitizensController.CitizensCount} hash={hash:x8}";
         }
     }
 }

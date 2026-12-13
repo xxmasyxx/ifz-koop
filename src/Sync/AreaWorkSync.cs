@@ -200,7 +200,10 @@ namespace IfzCoop.Sync
             if (w is GatherResourcesWork g)
             {
                 var o = g.GatherableObject;
-                if (!ReferenceEquals(o, null) && o.Id != 0L && o.Id != -1L)
+                // Gefällt (Tragephase): immer über die Lage. Beim Host ist das Objekt dann schon weg, beim Gast oft noch da –
+                // mit der Objekt-ID hielt der Gast die Unterarbeit für fremd und warf sie heraus (Test 2026-12-13:
+                // Host 8 Arbeiter im Gebiet, Gast 6, zwei standen beim Gast als arbeitslos da).
+                if (!g.IsGatheringDone && !ReferenceEquals(o, null) && o.Id != 0L && o.Id != -1L)
                 {
                     long id = Alias.TryGetValue(o.Id, out var hid) ? hid : o.Id;
                     return "o" + id.ToString(CultureInfo.InvariantCulture);
@@ -210,6 +213,27 @@ namespace IfzCoop.Sync
             }
             var q = w.GetPosition();
             return (w is PlantTreeWork ? "p" : "x") + F(q.x) + "," + F(q.z);
+        }
+
+        private static string PosKey(Work w)
+        {
+            var p = w.GetPosition();
+            return "g" + F(p.x) + "," + F(p.z);
+        }
+
+        /// <summary>
+        /// Gast: eigene Unterarbeit zu einem Schlüssel des Hosts. Ist der Baum beim Host schon gefällt ("g&lt;Lage&gt;"),
+        /// beim Gast aber noch nicht ("o&lt;ID&gt;"), passt die Lage.
+        /// </summary>
+        private static AggregatableWork FindSub(Dictionary<string, AggregatableWork> mine, string hostKey)
+        {
+            if (mine.TryGetValue(hostKey, out var w))
+                return w;
+            if (!string.IsNullOrEmpty(hostKey) && hostKey[0] == 'g')
+                foreach (var kv in mine)
+                    if (kv.Value is GatherResourcesWork && PosKey(kv.Value) == hostKey)
+                        return kv.Value;
+            return null;
         }
 
         private static Dictionary<string, AggregatableWork> Subs(AreaWork a)
@@ -819,7 +843,8 @@ namespace IfzCoop.Sync
                 var area = ById(d.area);
                 if (area == null)
                     continue;
-                if (Subs(area).TryGetValue(d.key, out var sub) && !sub.IsDone)
+                var sub = FindSub(Subs(area), d.key);
+                if (sub != null && !sub.IsDone)
                 {
                     try { CompleteSub(area, sub, d.ok); SubDone++; }
                     catch (Exception e) { Plugin.Log.LogDebug($"Unterarbeit {d.key} fertig: {e.Message}"); }
@@ -959,9 +984,15 @@ namespace IfzCoop.Sync
             foreach (var s in h.Subs) want[s.Key] = s;
 
             // Unterarbeiten, die der Host nicht (mehr) hat
+            var kept = new HashSet<AggregatableWork>();
+            foreach (var k in want.Keys)
+            {
+                var f = FindSub(mine, k);
+                if (f != null) kept.Add(f);
+            }
             foreach (var kv in mine)
             {
-                if (want.ContainsKey(kv.Key) || kv.Value.IsDone)
+                if (kept.Contains(kv.Value) || kv.Value.IsDone)
                     continue;
                 try
                 {
@@ -977,7 +1008,7 @@ namespace IfzCoop.Sync
             var awc = Awc;
             foreach (var kv in want)
             {
-                if (mine.ContainsKey(kv.Key))
+                if (FindSub(mine, kv.Key) != null)
                     continue;
                 try
                 {
@@ -995,7 +1026,8 @@ namespace IfzCoop.Sync
             mine = Subs(area);
             foreach (var kv in want)
             {
-                if (!mine.TryGetValue(kv.Key, out var w) || w.IsDone)
+                var w = FindSub(mine, kv.Key);
+                if (w == null || w.IsDone)
                     continue;
                 var s = kv.Value;
                 if (w is GatherResourcesWork g)
@@ -1179,6 +1211,10 @@ namespace IfzCoop.Sync
                 yield return $"areawork {r.id} type={r.a.AreaWorkType?.Name} subs={r.subs.Count} keys={Hash(r.subs.Keys)}";
             foreach (var r in rows.OrderBy(x => x.id, StringComparer.Ordinal))
                 yield return $"areaprog {r.id} done={r.a.CompletedWorks} p={r.a.Progress.ToString("0.00", CultureInfo.InvariantCulture)} n={r.a.Workers.Count} felled={r.subs.Values.Count(w => w is GatherResourcesWork g && g.IsGatheringDone)} got={Mathf.RoundToInt((r.a.StartingProfit?.Values.Sum() ?? 0f) - (r.a.Profit?.Values.Sum() ?? 0f))}/{Mathf.RoundToInt(r.a.StartingProfit?.Values.Sum() ?? 0f)}";
+            // Unterarbeiten einzeln (zum Vergleich Host/Gast): Schlüssel + f=gefällt d=fertig
+            foreach (var r in rows.OrderBy(x => x.id, StringComparer.Ordinal))
+                yield return $"areasubs {r.id} " + string.Join(" ", r.subs.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k =>
+                    k.Key + (k.Value is GatherResourcesWork g && g.IsGatheringDone ? "f" : "") + (k.Value.IsDone ? "d" : "")));
             int objs = -1;
             try { objs = Objects?.GatherableObjects.Count ?? -1; } catch { }
             yield return $"areaobj gatherables={objs}";
