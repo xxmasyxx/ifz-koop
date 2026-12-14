@@ -1012,6 +1012,56 @@ namespace IfzCoop
                     return "Farbe " + a[1] + " -> " + (okc ? "übernommen" : "abgelehnt: " + whyc) + " Konfig=" + Plugin.MyColorSetting.Value;
                 }
 
+                case "exitmenu":
+                {
+                    // wie Esc-Menü -> „Hauptmenü“ -> bestätigen (zum Testen, ob der Gast die Sitzung sauber verlässt)
+                    var all = Resources.FindObjectsOfTypeAll<UI.EscMenuCanvas>();
+                    if (all.Length == 0) return "kein Esc-Menü";
+                    HarmonyLib.AccessTools.Method(typeof(UI.EscMenuCanvas), "ExitToMainMenu").Invoke(all[0], null);
+                    return "Hauptmenü gewählt, role=" + _session.Role;
+                }
+
+                case "workmode":
+                {
+                    // Arbeits-Modus: "workmode 0|1" (0 = einfach, 1 = mit Wichtigkeit; beim Gast als Wunsch an den Host)
+                    var gc = GameAccess.Game<GameCustomization.GameCustomize>();
+                    if (a.Length > 1) gc.SetWorkManagement(int.Parse(a[1]));
+                    return "Arbeits-Modus " + gc.WorkManagement;
+                }
+
+                case "sethour":
+                {
+                    // Uhr stellen wie F7 „Uhrzeit setzen“: "sethour 6" (nur Host)
+                    if (_session.Role == Role.Guest) return "nur beim Host";
+                    GameAccess.Game<TimeController>().SetHour(int.Parse(a[1]));
+                    return "Uhr " + TimeController.Hour.ToString("0.00", CultureInfo.InvariantCulture);
+                }
+
+                case "xchg":
+                {
+                    // Tauschen mit dem HQ wie über den Tausch-Zeiger: "xchg [Trupp-Nr]" (Trupp läuft erst hin)
+                    var ex = GameAccess.Game<Controllers.Exchange.ExchangeController>();
+                    var xSquads = GameAccess.Game<Gameplay.Units.SquadsController>().Squads;
+                    var hqB = Controllers.HqController.MainHeadquarter as Gameplay.Buildings.Building;
+                    if (ex == null || xSquads.Count == 0 || hqB == null) return "kein Trupp/HQ";
+                    var sq = xSquads[a.Length > 1 ? int.Parse(a[1]) : 0];
+                    HarmonyLib.AccessTools.Method(typeof(Controllers.Exchange.ExchangeController), "HandleBuildingSelected")
+                        .Invoke(ex, new object[] { hqB, sq });
+                    return $"Tausch {sq.Id} mit HQ: inExchange={ex.IsInExchange} drin={sq.IsInsideEnterable(hqB)} anmarschFertig={_session.Orders.ApproachesDone}";
+                }
+
+                case "queuesel":
+                {
+                    // Ausbildungs-Warteschlange im Haupt-HQ: "queuesel <Nr>" = diesen Auftrag vorziehen (Gast: Wunsch an den Host)
+                    var trainHq2 = Controllers.HqController.MainHeadquarter;
+                    var m2 = Sync.SquadQueueSync.Module(trainHq2);
+                    int qi = int.Parse(a[1]);
+                    if (m2 == null || qi < 0 || qi >= m2.Requests.Count) return "kein Auftrag " + qi;
+                    if (_session.SquadActions.GuestQueueSelect(trainHq2, m2.Requests[qi]))
+                        m2.SelectCurrentRequest(m2.Requests[qi]);
+                    return "vorgezogen " + qi + " aktuell=" + m2.Requests.IndexOf(m2.CurrentRequest);
+                }
+
                 case "squadtrain":
                 {
                     // Trupp-Ausbildung im Haupt-HQ: "squadtrain" (neuer Auftrag, beim Gast an den Host) | "squadtrain cancel" (letzten löschen)
@@ -1303,6 +1353,13 @@ namespace IfzCoop
                 foreach (var line in Sync.SquadStateSync.StatusLines())
                     sb.AppendLine(line);
                 sb.AppendLine($"squadStateApplied={s.SquadStates.Applied} enteredApplied={s.SquadStates.EnteredApplied} requestsSent={s.SquadStates.RequestsSent}");
+                try
+                {
+                    var qm = Sync.SquadQueueSync.Module(Controllers.HqController.MainHeadquarter);
+                    sb.AppendLine($"workmode mode={GameAccess.Game<GameCustomization.GameCustomize>()?.WorkManagement} queueSel={(qm != null ? qm.Requests.IndexOf(qm.CurrentRequest) : -1)} queueN={(qm != null ? qm.Requests.Count : 0)}");
+                    sb.AppendLine($"localExchange inExchange={GameAccess.Game<Controllers.Exchange.ExchangeController>()?.IsInExchange} approachesDone={s.Orders.ApproachesDone} weatherChanges={Sync.WorldSync.WeatherChanges} timeCorrections={s.TimeCorrections}");
+                }
+                catch { }
                 sb.AppendLine(Sync.PopulationSync.StatusLine() + $" created={s.Population.Created} removed={s.Population.Removed} sickChanged={s.Population.SickChanged} workerListFixed={s.Population.WorkerListFixed} matured={s.Population.Matured} workersCount={Gameplay.Units.Player.Workers.WorkersController.WorkersCount}");
                 sb.AppendLine(Sync.BuildingSync.StatusLine() + $" buildingsApplied={s.Buildings.Applied} requestsSent={s.Buildings.RequestsSent} requestsDone={s.Buildings.RequestsDone}");
                 foreach (var line in Sync.BuildingSync.DetailLines())

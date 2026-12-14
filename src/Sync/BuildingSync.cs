@@ -1225,6 +1225,13 @@ namespace IfzCoop.Sync
             }
             if (b.PlantExplosivesWork != null && b.PlantExplosivesWork.PlantedExplosives != v.Explosives)
                 b.PlantExplosivesWork.SetPlantedExplosivesCount(v.Explosives);
+            // Balken „Sprengladungen anbringen“: beim Gast zählt niemand die Zeit, er blieb bis 0.27.21 auf 0 %
+            if (b.PlantExplosivesWork != null && b.PlantExplosivesWork.ExplosivesToPlant > 0)
+            {
+                float p = Mathf.Clamp01(v.Explosives / (float)b.PlantExplosivesWork.ExplosivesToPlant);
+                if (Mathf.Abs(b.PlantExplosivesWork.Progress - p) > 0.001f)
+                    b.PlantExplosivesWork.SetProgress(p);
+            }
         }
 
         // ---------------------------------------------------------------- Gast: neue Häuser

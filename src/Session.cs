@@ -340,11 +340,17 @@ namespace IfzCoop
         /// <summary>Postfix von GameOverController.PlayEndgameSequence beim Host.</summary>
         public void OnGameOverPlayed(int failReason, int fraction)
         {
-            if (Role != Role.Host || ActiveGuestCount == 0)
+            if (Role != Role.Host)
+                return;
+            _lastGameOver = (failReason, fraction);
+            if (ActiveGuestCount == 0)
                 return;
             BroadcastToGuests(Protocol.Build(Msg.GameOver, w => { w.Write(failReason); w.Write(fraction); }));
             Plugin.Log.LogInfo($"IFZCOOP game over gesendet: {(Controllers.GameOverController.FailReason)failReason}");
         }
+
+        /// <summary>Host: letztes Spielende, für Gäste, die erst danach fertig laden (bis 0.27.21 bekamen sie es nie).</summary>
+        private (int reason, int fraction)? _lastGameOver;
 
         private void ApplyGameOver(int failReason, int fraction)
         {
@@ -391,6 +397,8 @@ namespace IfzCoop
             HostClockRate = r;
         }
 
+        private static readonly System.Reflection.MethodInfo SunFlagsMethod =
+            HarmonyLib.AccessTools.Method(typeof(TimeController), "SetSunriseAndSunsetFlags");
         private static readonly System.Reflection.MethodInfo SetCurrentDayGtsMethod =
             HarmonyLib.AccessTools.Method(typeof(TimeController), "SetCurrentDayGts", new[] { typeof(float) });
 
@@ -408,18 +416,33 @@ namespace IfzCoop
             if (clock == null)
                 return;
 
+            bool setBack = false;
             if (TimeDriftSeconds < 0f)
             {
-                if (hostDay != TimeController.Day)
-                    return;
-                int hostHour = (int)TimeController.GameplaySecondsToHour(hostGts, dayLength);
-                if (hostHour != TimeController.HourInt)
-                    return;
+                // Mehr als eine Spielstunde voraus: der Host hat die Uhr zurückgestellt (F7 „Uhrzeit setzen“, Konsole).
+                // Bis 0.27.21 folgte der Gast dem nie und lief dauerhaft mit falscher Tageszeit weiter.
+                setBack = -TimeDriftSeconds > dayLength / 24f;
+                if (!setBack)
+                {
+                    if (hostDay != TimeController.Day)
+                        return;
+                    int hostHour = (int)TimeController.GameplaySecondsToHour(hostGts, dayLength);
+                    if (hostHour != TimeController.HourInt)
+                        return;
+                }
             }
 
-            if (hostDay != TimeController.Day)
-                clock.SetDay(hostDay);
+            // Erst die Tageszeit, dann der Tag: SetDay rechnet aus der aktuellen Stunde aus, ob Sonnenauf- und -untergang
+            // „schon waren“. Andersherum (bis 0.27.21) sah es beim Sprung über Mitternacht noch 23 Uhr und strich dem Gast
+            // beide Ereignisse für den ganzen Tag (kein Wetterwechsel, keine Sichtweiten-Umstellung).
+            bool otherDay = hostDay != TimeController.Day;
             SetCurrentDayGtsMethod.Invoke(null, new object[] { hostGts });
+            if (otherDay)
+                clock.SetDay(hostDay);
+            else if (setBack)
+            {
+                try { SunFlagsMethod?.Invoke(clock, null); } catch { }
+            }
             TimeCorrections++;
         }
 
@@ -560,6 +583,7 @@ namespace IfzCoop
             else if (Role == Role.Guest)
             {
                 Units.GuestFrame();
+                Orders.GuestFrame();
                 Vehicles.GuestFrame();
                 Virtuals.GuestFrame();
                 Traders.GuestFrame();
@@ -592,6 +616,8 @@ namespace IfzCoop
                     w.Write(TimeController.CurrentDayGameplaySeconds);
                     w.Write(TimeController.SpeedMultiplier);
                     w.Write(TimeController.DayLengthInSeconds);
+                    // Anhang (ab 0.27.22): Antennen-Reichweite für die Umgebungskarte. Geschichts-Aktionen ändern sie nur beim Host.
+                    w.Write(Gameplay.Rebuilding.Towers.Antenna.GlobalAntennaRange);
                 });
                 foreach (var p in _peers.Values)
                     if (p.Welcomed && !p.AwaitingLoad) _transport.Send(p.Id, msg);
@@ -1056,6 +1082,18 @@ namespace IfzCoop
                         _transport.Send(peer.Id, Protocol.Build(Msg.Speed, w => w.Write(TimeController.SpeedMultiplier)));
                         _transport.Send(peer.Id, Radio.BuildSettings());
                         Radio.SendActiveTo(peer);
+                        // Spielende war schon, während der Gast lud oder bevor er kam: nachreichen
+                        try
+                        {
+                            var goc = GameAccess.Game<Controllers.GameOverController>();
+                            if (goc != null && goc.IsGameOver && _lastGameOver.HasValue)
+                            {
+                                var go = _lastGameOver.Value;
+                                _transport.Send(peer.Id, Protocol.Build(Msg.GameOver, w => { w.Write(go.reason); w.Write(go.fraction); }));
+                                Plugin.Log.LogInfo($"IFZCOOP game over nachgereicht an {peer.Name}");
+                            }
+                        }
+                        catch (Exception e) { Plugin.Log.LogDebug("Spielende nachreichen: " + e.Message); }
                     }
                     break;
 
@@ -1492,8 +1530,15 @@ namespace IfzCoop
                     float dayGts = r.ReadSingle();
                     float speed = r.ReadSingle();
                     int dayLength = r.ReadInt32();
+                    float antennaRange = r.BaseStream.Position < r.BaseStream.Length ? r.ReadSingle() : 0f;
                     if (GuestState == GuestState.InGame)
                     {
+                        if (antennaRange > 0f && Mathf.Abs(Gameplay.Rebuilding.Towers.Antenna.GlobalAntennaRange - antennaRange) > 0.01f)
+                        {
+                            Plugin.Log.LogInfo($"IFZCOOP antenna range {Gameplay.Rebuilding.Towers.Antenna.GlobalAntennaRange:0} -> {antennaRange:0}");
+                            try { Gameplay.Rebuilding.Towers.Antenna.SetGlobalAntennaRange(antennaRange); }
+                            catch (Exception e) { Plugin.Log.LogWarning("Antennen-Reichweite: " + e.Message); }
+                        }
                         float hostTotal = day * (float)dayLength + dayGts;
                         float localTotal = TimeController.Day * (float)TimeController.DayLengthInSeconds + TimeController.CurrentDayGameplaySeconds;
                         // Die Nachricht ist eine halbe Pingzeit alt: so viel Spielzeit ist beim Host schon weiter.
@@ -2072,6 +2117,8 @@ namespace IfzCoop
             Presence.Reset();
             Units.Reset();
             Combat.Reset();
+            Orders.Reset();
+            _lastGameOver = null;
             ApplyingGameOver = false;
             TimeCorrections = 0;
             Status = status;

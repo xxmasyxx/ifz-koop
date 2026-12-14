@@ -63,6 +63,10 @@ namespace IfzCoop.Sync
         private readonly Dictionary<AreaWork, Dictionary<string, AggregatableWork>> _prev = new Dictionary<AreaWork, Dictionary<string, AggregatableWork>>();
         private readonly List<(string area, string key, bool ok, float time)> _done = new List<(string, string, bool, float)>();
         private readonly List<(long id, Vector3 pos, bool gathered)> _gone = new List<(long, Vector3, bool)>();
+        // Host: Bäume der Försterhütte (ab 0.27.22). kind 1 = neu gepflanzt (Lage, Baumart), 2 = Stumpf wächst wieder (ID, Lage)
+        private readonly List<(byte kind, long id, Vector3 pos, string tree)> _grown = new List<(byte, long, Vector3, string)>();
+        public int GrownApplied { get; private set; }
+        public int GrownFailed { get; private set; }
 
         // Gast: schon abgeschlossene „fertig“-Einträge
         private readonly HashSet<string> _doneApplied = new HashSet<string>();
@@ -101,6 +105,7 @@ namespace IfzCoop.Sync
             _prev.Clear();
             _done.Clear();
             _gone.Clear();
+            _grown.Clear();
             _doneApplied.Clear();
             _createWarned.Clear();
         }
@@ -506,6 +511,7 @@ namespace IfzCoop.Sync
             if (_session.ActiveGuestCount == 0 || !GameAccess.IsGameStarted)
             {
                 _gone.Clear();
+                _grown.Clear();
                 _prev.Clear();
                 if (Ids.Count > 0)
                 {
@@ -527,11 +533,13 @@ namespace IfzCoop.Sync
             catch (Exception e) { Plugin.Log.LogDebug($"Gebiete-Stand: {e.Message}"); return; }
             var done = _done.ToList();
             var gone = _gone.ToList();
-            string sig = Sig(list, done, gone.Count);
+            var grown = _grown.ToList();
+            string sig = Sig(list, done, gone.Count + grown.Count);
             if (!force && sig == _sentSig)
                 return;
             _sentSig = sig;
             _gone.Clear(); // nur einmal schicken (Gäste, die später laden, haben sie schon nicht mehr im Spielstand)
+            _grown.Clear();
             _session.BroadcastToGuests(Protocol.Build(Msg.AreaWorkState, w =>
             {
                 w.Write(list.Count);
@@ -584,7 +592,75 @@ namespace IfzCoop.Sync
                     w.Write(g.pos.z);
                     w.Write(g.gathered);
                 }
+                // Anhang (ab 0.27.22): Bäume der Försterhütte. Ältere Gäste lesen ihn nicht.
+                w.Write(grown.Count);
+                foreach (var g in grown)
+                {
+                    w.Write(g.kind);
+                    w.Write(g.id);
+                    w.Write(g.pos.x);
+                    w.Write(g.pos.y);
+                    w.Write(g.pos.z);
+                    w.Write(g.tree ?? "");
+                }
             }));
+        }
+
+        /// <summary>
+        /// Prefix PlantTreeWork.Plant (Host): ein Förster hat einen neuen Baum gepflanzt. Pflanz-Gebiete überträgt schon der
+        /// Gebiets-Abgleich; die Försterhütte kannte der Gast bis 0.27.21 gar nicht – dem Gast fehlten diese Bäume
+        /// (Test 2026-12-13: Host 10654 Sammelobjekte, Gast 10650).
+        /// </summary>
+        public void HostOnPlant(PlantTreeWork p)
+        {
+            if (_session.Role != Role.Host || _session.ActiveGuestCount == 0 || p == null || !(p.ParentWork is ForesterWork))
+                return;
+            _grown.Add((1, 0L, p.GetPosition(), Fields.TreeType(p)));
+            if (_grown.Count > 5000) _grown.RemoveRange(0, _grown.Count - 5000);
+        }
+
+        /// <summary>Postfix RegatherableObjectsController.StartRegrowth (Host): ein Förster hat einen Stumpf neu bepflanzt.</summary>
+        public void HostOnRegrowth(Gameplay.ObjectOnMap.Tree tree)
+        {
+            if (_session.Role != Role.Host || _session.ActiveGuestCount == 0 || tree == null)
+                return;
+            _grown.Add((2, tree.Id, ObjPos(tree), ""));
+            if (_grown.Count > 5000) _grown.RemoveRange(0, _grown.Count - 5000);
+        }
+
+        /// <summary>Gast: Baum der Försterhütte wie beim Host anlegen bzw. den Stumpf wieder wachsen lassen.</summary>
+        private void ApplyGrown(AreaWorkController awc, byte kind, long id, Vector3 pos, string treeType)
+        {
+            // Eigene angefangene Förster-Arbeit an dieser Stelle (aus dem Spielstand)? Dann die abschließen.
+            AggregatableWork own = null;
+            var works = GameAccess.Game<Gameplay.Units.Workers.WorkSystem.WorkController>()?.Works;
+            if (works != null)
+                foreach (var w in works)
+                {
+                    if (!(w is ForesterWork fw))
+                        continue;
+                    foreach (var sub in fw.Works)
+                        if (sub is AggregatableWork aw && !aw.IsDone && (kind == 1 ? aw is PlantTreeWork : aw is ReplantTreeWork)
+                            && DistXZ(aw.GetPosition(), pos) < 0.6f)
+                        { own = aw; break; }
+                    if (own != null) break;
+                }
+            if (kind == 1)
+            {
+                var pw = own as PlantTreeWork ?? NewPlantWork(awc, pos, treeType, validate: false);
+                if (pw == null) { GrownFailed++; return; }
+                Fields.TimePlanting(pw) = Fields.TimeToPlant(pw);
+                Fields.Plant?.Invoke(pw, null);
+                if (own != null && !own.IsDone) own.SetDone();
+                GrownApplied++;
+                return;
+            }
+            var tree = FindObject(id, pos) as Gameplay.ObjectOnMap.Tree;
+            var regrow = GameAccess.Game<RegatherableObjectsController>();
+            if (tree == null || regrow == null || !regrow._growingTreeInfos.ContainsKey(tree.ID)) { GrownFailed++; return; }
+            regrow.StartRegrowth(tree);
+            if (own != null && !own.IsDone) own.SetDone();
+            GrownApplied++;
         }
 
         /// <summary>Postfix GatherableObjectContainer.RemoveGatherable: ein Sammelobjekt ist beim Host von der Karte weg.</summary>
@@ -801,6 +877,20 @@ namespace IfzCoop.Sync
                 float x = r.ReadSingle(), z = r.ReadSingle();
                 gone.Add((id, new Vector3(x, 0f, z), r.ReadBoolean()));
             }
+            var grown = new List<(byte kind, long id, Vector3 pos, string tree)>();
+            if (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                int nt = r.ReadInt32();
+                if (nt < 0 || nt > 100000)
+                    throw new InvalidDataException("zu viele Bäume");
+                for (int i = 0; i < nt; i++)
+                {
+                    byte kind = r.ReadByte();
+                    long id = r.ReadInt64();
+                    float x = r.ReadSingle(), y = r.ReadSingle(), z = r.ReadSingle();
+                    grown.Add((kind, id, new Vector3(x, y, z), r.ReadString()));
+                }
+            }
 
             var awc = Awc;
             if (awc == null)
@@ -809,6 +899,11 @@ namespace IfzCoop.Sync
             try
             {
                 Apply(awc, host, done, gone);
+                foreach (var g in grown)
+                {
+                    try { ApplyGrown(awc, g.kind, g.id, g.pos, g.tree); }
+                    catch (Exception e) { GrownFailed++; Plugin.Log.LogDebug($"Förster-Baum {g.kind} {g.id}: {e.InnerException?.Message ?? e.Message}"); }
+                }
                 Applied++;
             }
             catch (Exception e) { Plugin.Log.LogWarning($"Gebiete-Stand: {e.Message}"); }
@@ -1231,6 +1326,6 @@ namespace IfzCoop.Sync
         }
 
         public string StatusLine() =>
-            $"areaApplied={Applied} created={Created} matched={Matched} deleted={Deleted} createFailed={CreateFailed} subAdded={SubAdded} subRemoved={SubRemoved} subDone={SubDone} felled={Felled} goneApplied={GoneApplied} requestsSent={RequestsSent} requestsDone={RequestsDone}";
+            $"areaApplied={Applied} created={Created} matched={Matched} deleted={Deleted} createFailed={CreateFailed} subAdded={SubAdded} subRemoved={SubRemoved} subDone={SubDone} felled={Felled} goneApplied={GoneApplied} grownApplied={GrownApplied} grownFailed={GrownFailed} requestsSent={RequestsSent} requestsDone={RequestsDone}";
     }
 }

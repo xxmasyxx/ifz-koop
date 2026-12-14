@@ -50,6 +50,26 @@ namespace IfzCoop.Sync
             Leave = 1, Repair = 2, CancelRepair = 3, PourFuel = 4, FuelIn = 5, FuelOut = 6, AmmoRefill = 7,
             LockSquad = 8, LockVehicle = 9, Split = 10, Place = 11, Swap = 12, ExchangeEnd = 13,
             DiscardContainer = 14, DiscardCharacter = 15,
+            // Ausbildungs-Warteschlange: Klick auf einen Balken = diesen Auftrag zuerst (ab 0.27.22)
+            QueueSelect = 16,
+        }
+
+        /// <summary>
+        /// Prefix SquadRequestsQueuePanel.HandleBarClicked beim Gast: den Auftrag beim Host vorziehen. Bis 0.27.21 sprang der
+        /// Balken nur beim Gast um und nach ein paar Sekunden zurück.
+        /// </summary>
+        public bool GuestQueueSelect(Gameplay.Rebuilding.Structure structure, Gameplay.Units.SquadCreationRequest request)
+        {
+            if (_session.Role != Role.Guest || !_session.GuestControlsLocked || UnitSync.NetApplying)
+                return true;
+            var m = SquadQueueSync.Module(structure);
+            int idx = m != null && request != null ? m.Requests.IndexOf(request) : -1;
+            if (idx < 0 || !(structure is Gameplay.Buildings.Building b))
+                return false;
+            if (ReferenceEquals(m.CurrentRequest, request))
+                return false;
+            Ask(Op.QueueSelect, w => { w.Write(b.Id); w.Write(idx); w.Write(request.SquadName ?? ""); });
+            return false;
         }
 
         private enum Ev : byte { SplitReady = 1, Placed = 2, Swapped = 3, Emptied = 4, Knowledge = 5 }
@@ -587,6 +607,22 @@ namespace IfzCoop.Sync
                         return false;
                     new MembersDragStrategy().SwapMembers(a, b, Mathf.Max(0, ia), Mathf.Max(0, ib));
                     Plugin.Log.LogInfo($"IFZCOOP squadaction swap {a.Id} <-> {b.Id} (von {from.Name})");
+                    return true;
+                }
+                case Op.QueueSelect:
+                {
+                    string buildingId = r.ReadString();
+                    int idx = r.ReadInt32();
+                    string squadName = r.ReadString();
+                    var m = SquadQueueSync.Module(GameAccess.Game<Controllers.BuildingsController>()?.GetBuildingById(buildingId));
+                    if (m == null || idx < 0 || idx >= m.Requests.Count)
+                        return false;
+                    var req = m.Requests[idx];
+                    if (req == null || (req.SquadName ?? "") != squadName)
+                        return false;
+                    m.SelectCurrentRequest(req);
+                    _session.SquadQueue?.ResendAll();
+                    Plugin.Log.LogInfo($"IFZCOOP squadaction queue select {buildingId} #{idx} (von {from.Name})");
                     return true;
                 }
                 case Op.ExchangeEnd:

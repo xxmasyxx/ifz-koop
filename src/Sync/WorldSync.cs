@@ -52,7 +52,7 @@ namespace IfzCoop.Sync
 
         public void ResendAll() => _sentSig.Clear();
 
-        public void Reset() => ResendAll();
+        public void Reset() { ResendAll(); _weatherAppliedSig = null; }
 
         private static string R(float f, float step) => Mathf.RoundToInt(f / step).ToString(CultureInfo.InvariantCulture);
 
@@ -74,6 +74,10 @@ namespace IfzCoop.Sync
         private static readonly MethodInfo WeatherLoadState = AccessTools.Method(typeof(WeatherController), "LoadWeatherState");
         private static readonly MethodInfo WeatherSetCurrent = AccessTools.Method(typeof(WeatherController), "SetCurrentWeather");
         private static readonly MethodInfo WeatherSetImmediately = AccessTools.Method(typeof(WeatherController), "SetWeatherImmediately");
+        private static readonly MethodInfo WeatherSetNew = AccessTools.Method(typeof(WeatherController), "SetNewWeather");
+        private static readonly MethodInfo WeatherRunChange = AccessTools.Method(typeof(WeatherController), "RunWeatherChange");
+        public static int WeatherChanges { get; private set; }
+        private static string _weatherAppliedSig;
         private static readonly MethodInfo WeatherSetDeveloped = AccessTools.Method(typeof(WeatherController), "SetDevelopedForecastEntries");
         private static readonly AccessTools.FieldRef<WeatherController, int> WeatherDayField =
             AccessTools.FieldRefAccess<WeatherController, int>("_currentDay");
@@ -224,6 +228,10 @@ namespace IfzCoop.Sync
             if (s.WeatherForecast != null)
                 foreach (var w in s.WeatherForecast)
                     sb.Append(R(w.Temperature, 0.1f)).Append(R(w.Clouds, 0.01f)).Append(R(w.Precipitation, 0.01f)).Append(',');
+            // aktuelles Wetter (ab 0.27.22): wechselt bei Sonnenauf- und -untergang, der Gast rechnet beides nicht mehr selbst
+            if (s.CurrentWeather != null)
+                sb.Append('|').Append(R(s.CurrentWeather.Temperature, 0.1f)).Append(R(s.CurrentWeather.Clouds, 0.01f))
+                  .Append(R(s.CurrentWeather.Precipitation, 0.01f)).Append(s.CurrentWeather.IsFullMoon ? 'M' : '-');
             return sb.ToString();
         }
 
@@ -256,7 +264,30 @@ namespace IfzCoop.Sync
             var c = GameAccess.Game<LawsController>();
             if (c == null)
                 return;
-            c.SetLaw(id, true);
+            // Wie das Gesetze-Fenster: nur das bisher gültige Gesetz der Gruppe aus, das gewünschte an. LawsController.SetLaw
+            // (bis 0.27.21) schaltete jedes Gesetz der Gruppe mit Meldung aus – auch nie aktive – und löste beim Host deren
+            // „abgeschaltet“-Ereignisse aus. Einmal am Tag wie im Spiel.
+            if (c.LawChangedToday)
+            {
+                Plugin.Log.LogInfo($"IFZCOOP law {id} abgelehnt (heute schon geändert, Wunsch von {from.Name})");
+                return;
+            }
+            Law want = null;
+            LawsGroup group = null;
+            foreach (var g in c.LawsGroups)
+            {
+                foreach (var l in g.Laws)
+                    if (l?.Draft != null && l.Draft.Law == id) { want = l; group = g; break; }
+                if (want != null) break;
+            }
+            if (want == null || group == null)
+                return;
+            if (want.IsEnabled)
+                return;
+            var old = group.GetEnabledLaw();
+            if (old != null && !ReferenceEquals(old, want))
+                old.SetEnabled(false);
+            want.SetEnabled(true);
             RequestsDone++;
             Plugin.Log.LogInfo($"IFZCOOP law {id} (Wunsch von {from.Name})");
             string text = $"{from.Name}: Gesetz „{c.GetLawName(id)}“";
@@ -464,15 +495,46 @@ namespace IfzCoop.Sync
             WeatherCostField(c) = s.CurrentForecastCost;
             if (c.DevelopedForecastEntries != s.DevelopedForecastEntries)
                 WeatherSetDeveloped?.Invoke(c, new object[] { s.DevelopedForecastEntries });
-            if (WeatherDayField(c) != day && s.CurrentWeather != null)
+            if (s.CurrentWeather == null)
+                return;
+            // Aktuelles Wetter des Hosts: bei neuem Tag und immer, wenn es abweicht (Sonnenuntergang). Der eigene Wechsel des
+            // Gastes ist gesperrt (UnitPatches: WeatherController.Sunrise/Sunset) – bis 0.27.21 lief er doch und schob die
+            // Vorhersage ein zweites Mal weiter: der Gast hatte dann bis zum Abend das Wetter von morgen.
+            bool newDay = WeatherDayField(c) != day;
+            var have = c.CurrentWeather;
+            var want = s.CurrentWeather;
+            bool differs = have == null
+                || Mathf.Abs(have.temperature - want.Temperature) > 0.05f || Mathf.Abs(have.clouds - want.Clouds) > 0.05f
+                || Mathf.Abs(have.precipitation - want.Precipitation) > 0.005f || have.isFullMoon != want.IsFullMoon;
+            if (!newDay && !differs)
+                return;
+            WeatherDayField(c) = day;
+            // dasselbe Host-Wetter nicht zweimal einblenden (falls das Spiel Werte beim Setzen rundet)
+            string wantSig = want.Temperature.ToString("0.00", CultureInfo.InvariantCulture) + "/" + want.Clouds.ToString("0.00", CultureInfo.InvariantCulture)
+                + "/" + want.Precipitation.ToString("0.000", CultureInfo.InvariantCulture) + (want.IsFullMoon ? "M" : "");
+            if (!differs || wantSig == _weatherAppliedSig)
+                return;
+            _weatherAppliedSig = wantSig;
+            var state = WeatherLoadState.Invoke(c, new object[] { s.CurrentWeather });
+            bool smooth = false;
+            if (have != null && WeatherSetNew != null && WeatherRunChange != null)
             {
-                // neuer Tag beim Host: Wetter wie beim Laden setzen (der eigene Tageswechsel des Gastes ist gesperrt)
-                WeatherDayField(c) = day;
-                var state = WeatherLoadState.Invoke(c, new object[] { s.CurrentWeather });
+                // weicher Übergang wie im Spiel (Sunrise/Sunset)
+                try
+                {
+                    WeatherSetNew.Invoke(c, new[] { state });
+                    WeatherRunChange.Invoke(c, new[] { state });
+                    smooth = true;
+                }
+                catch (Exception e) { Plugin.Log.LogDebug("Wetterwechsel: " + (e.InnerException?.Message ?? e.Message)); }
+            }
+            if (!smooth)
+            {
                 WeatherSetCurrent?.Invoke(c, new[] { state });
                 WeatherSetImmediately?.Invoke(c, new[] { state });
-                Plugin.Log.LogInfo($"IFZCOOP weather day {day}");
             }
+            WeatherChanges++;
+            Plugin.Log.LogInfo($"IFZCOOP weather day {day} t={want.Temperature:0.0} clouds={want.Clouds:0} rain={want.Precipitation:0.00}");
         }
 
         /// <summary>Für die Statusdatei.</summary>
@@ -511,7 +573,7 @@ namespace IfzCoop.Sync
                 var s = new WeatherControllerSerialized();
                 s.Serialize(wc);
                 string next = s.WeatherForecast != null ? string.Join(",", s.WeatherForecast.Take(4).Select(x => x.Temperature.ToString("0", inv))) : "";
-                yield return $"weather day={WeatherDayField(wc)} temp={s.CurrentWeather?.Temperature.ToString("0.0", inv)} forecast={s.WeatherForecast?.Count} next={next} history={s.WeatherHistory?.Count} entries={s.DevelopedForecastEntries} points={s.ForecastPoints.ToString("0.0", inv)}";
+                yield return $"weather day={WeatherDayField(wc)} temp={s.CurrentWeather?.Temperature.ToString("0.0", inv)} clouds={s.CurrentWeather?.Clouds.ToString("0", inv)} rain={s.CurrentWeather?.Precipitation.ToString("0.00", inv)} forecast={s.WeatherForecast?.Count} next={next} history={s.WeatherHistory?.Count} entries={s.DevelopedForecastEntries} points={s.ForecastPoints.ToString("0.0", inv)}";
             }
         }
     }

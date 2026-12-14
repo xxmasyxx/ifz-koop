@@ -88,6 +88,9 @@ namespace IfzCoop
             TryPatch(harmony, typeof(Gameplay.Mood.MoodController), "CustomUpdate", nameof(BlockWhenPuppet));
             TryPatch(harmony, typeof(Controllers.Weather.WeatherController), "UpdateForecast", nameof(BlockWhenPuppet));
             TryPatch(harmony, typeof(Controllers.Weather.WeatherController), "AddForecastProgress", nameof(BlockWhenPuppet));
+            // Wetterwechsel bei Sonnenauf-/-untergang nur beim Host, der Gast bekommt das aktuelle Wetter (WorldSync.ApplyWeather)
+            TryPatch(harmony, typeof(Controllers.Weather.WeatherController), "Sunrise", nameof(BlockAlwaysWhenPuppet));
+            TryPatch(harmony, typeof(Controllers.Weather.WeatherController), "Sunset", nameof(BlockAlwaysWhenPuppet));
             // Bevölkerung nur beim Host (Paket I, PopulationSync): keine eigenen Geburten und neuen Arbeiter
             TryPatch(harmony, typeof(Controllers.CharacterLogic.CitizensController), "IncreasePopulation", nameof(BlockWhenPuppet));
             TryPatch(harmony, typeof(Controllers.CharacterLogic.CitizensController), "MakeBabies", nameof(BlockWhenPuppet));
@@ -110,6 +113,7 @@ namespace IfzCoop
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorkController), "StopAlarm", nameof(AlarmStopPrefix));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorksPriorityManager), "FindWork", nameof(BlockAlwaysWhenPuppet));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.WorksPriorityManager), "RealignWorkers", nameof(BlockAlwaysWhenPuppet));
+            TryPatch(harmony, typeof(GameCustomization.GameCustomize), "SetWorkManagement", nameof(WorkModePrefix));
             TryPatch(harmony, typeof(UI.InfoPanels.WorkersCountChanger), "Add", nameof(WcAdd));
             TryPatch(harmony, typeof(UI.InfoPanels.WorkersCountChanger), "Remove", nameof(WcRemove));
             TryPatch(harmony, typeof(UI.InfoPanels.WorkersCountChanger), "AddMaxWorkers", nameof(WcAddMax));
@@ -162,6 +166,12 @@ namespace IfzCoop
             TryPatch(harmony, typeof(Gameplay.Units.Workers.WorkSystem.Works.GatherResourcesWork), "Execute", nameof(AreaExecutePrefix));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.PlantTreeWork), "Execute", nameof(AreaExecutePrefix));
             TryPatch(harmony, typeof(Controllers.GatherableObjectContainer), "RemoveGatherable", null, nameof(GatherableGonePostfix));
+            // Försterhütte, Sägewerk: der Gast legt keine eigenen Unterarbeiten an (er führt sie nie aus – es blieben
+            // Geister-Bäume und markierte Bäume zurück). Gepflanzte und nachwachsende Bäume des Hosts kommen über AreaWorkSync.
+            TryPatch(harmony, typeof(Gameplay.Units.Workers.ForesterWork), "CreateNewSubWork", nameof(BlockAlwaysWhenPuppet));
+            TryPatch(harmony, typeof(Gameplay.Units.Workers.SawmillWork), "CreateNewSubWork", nameof(BlockAlwaysWhenPuppet));
+            TryPatch(harmony, typeof(Gameplay.Units.Workers.PlantTreeWork), "Plant", nameof(ForesterPlantPrefix));
+            TryPatch(harmony, typeof(RegatherableObjectsController), "StartRegrowth", null, nameof(ForesterRegrowthPostfix));
             TryPatch(harmony, typeof(Gameplay.Units.Workers.AreaWork), "UpdateProfit", null, nameof(AreaProfitPostfix));
             // Speichern des Hosts: Gast bekommt einen Hinweis (das Spiel steht dabei kurz)
             TryPatch(harmony, typeof(SaveHandler), "SaveGame", null, nameof(SaveGamePostfix));
@@ -240,6 +250,9 @@ namespace IfzCoop
             TryPatch(harmony, typeof(Controllers.Dragging.Strategies.MembersDragStrategy), "PlaceMember", nameof(SaPlacePrefix), nameof(SaPlacePostfix));
             TryPatch(harmony, typeof(Controllers.Dragging.Strategies.MembersDragStrategy), "SwapMembers", nameof(SaSwapPrefix), nameof(SaSwapPostfix));
             TryPatch(harmony, typeof(Controllers.Exchange.ExchangeWithSquadOffer), "InterruptExchange", nameof(SaExchangeEndPrefix), nameof(SaExchangeEndPostfix));
+            // Tauschen mit einem entfernten Ziel: der Anmarsch des Gast-Trupps läuft beim Host (OrderSync), der Gast wartet auf die Ankunft
+            TryPatch(harmony, typeof(Controllers.Exchange.ExchangeStarter), "MoveSquadToAimIfNeed", nameof(ExchangeMovePrefix), nameof(ExchangeMovePostfix));
+            TryPatch(harmony, typeof(Controllers.Exchange.ExchangeStarter), "HandleMoveOrderFailed", null, nameof(ExchangeMoveFailedPostfix));
             TryPatch(harmony, typeof(Group), "SetGroupAsEmpty", nameof(SaEmptyPrefix), nameof(SaEmptyPostfix));
             TryPatch(harmony, typeof(Gameplay.Units.Skills.KnowledgeGainer), "Increase", nameof(BlockAlwaysWhenPuppet));
             TryPatch(harmony, typeof(Gameplay.Units.Skills.KnowledgeGainer), "IncreaseWithKill", nameof(BlockAlwaysWhenPuppet));
@@ -336,6 +349,12 @@ namespace IfzCoop
             TryPatch(harmony, typeof(CharacterFightHandler), "Attack", nameof(BlockWhenPuppet));
             TryPatch(harmony, typeof(CharacterFightHandler), "VirtualAttack", nameof(BlockWhenPuppet));
             TryPatch(harmony, typeof(ProjectilesController), "LaunchProjectile", nameof(BlockWhenPuppet));
+            // Flächenschaden an Bauwerken, Häusern und Fahrzeugen zieht das Spiel direkt vom Leben ab (nicht über ReceiveDamage).
+            // Beim Gast aus: das Leben kommt vom Host. Sonst konnte eine nachgespielte Explosion doppelt zählen und beim Gast
+            // eine Mauer zerstören, die beim Host noch steht.
+            TryPatch(harmony, typeof(Gameplay.Rebuilding.Structure), "ApplyAreaDamage", nameof(BlockWhenPuppet));
+            TryPatch(harmony, typeof(Gameplay.Buildings.Building), "ApplyAreaDamage", nameof(BlockWhenPuppet));
+            TryPatch(harmony, typeof(Gameplay.Vehicles.Vehicle), "ApplyAreaDamage", nameof(BlockWhenPuppet));
             // Explosionen bleiben beim Gast erlaubt: sie entstehen dort nur noch aus nachgespielten Geschossen
             // und richten keinen Schaden an (ReceiveDamage ist gesperrt).
             TryPatch(harmony, typeof(Character), "ReceiveDamage", nameof(BlockWhenPuppet));
@@ -356,6 +375,10 @@ namespace IfzCoop
             TryPatch(harmony, typeof(SquadCreatorController), "AddReplenishRequestAtStructure", nameof(ReplenishRequestPrefix));
             TryPatch(harmony, typeof(SquadsCreator), "CreateSquadFromRequest", nameof(LocalSquadCreationPrefix));
             TryPatch(harmony, typeof(SquadCreatorController), "HandleRequestDestroyed", nameof(RequestDestroyedPrefix));
+            TryPatch(harmony, typeof(UI.InfoPanels.NestedUIElements.SquadRequestsQueuePanel), "HandleBarClicked", nameof(QueueBarClickPrefix));
+            // Gast geht selbst ins Hauptmenü (Esc-Menü bzw. Knopf nach dem Spielende): bis 0.27.21 blieb er als „im Spiel“ verbunden
+            TryPatch(harmony, typeof(UI.EscMenuCanvas), "ExitToMainMenu", nameof(GuestExitMenuPrefix));
+            TryPatch(harmony, typeof(UI.InfoPanels.GameSummaryPanel), "ExitToMainMenu", nameof(GuestSummaryExitPrefix));
             // Statistik je Spieler (StatsSync): Trupp-Ausbildung, Treffer/Tod mit Angreifer
             TryPatch(harmony, typeof(SquadCreatorController), "AddCreationRequestAtStructure", nameof(StatsSquadPrefix));
             TryPatch(harmony, typeof(Character), "ReceiveDamage", nameof(StatsDamagePrefix), nameof(StatsDamagePostfix));
@@ -423,6 +446,9 @@ namespace IfzCoop
             TryPatch(harmony, typeof(ItemsContainer), "RefillItems", nameof(BlockAlwaysWhenPuppet));
             // Bodenkisten (auch Fleisch beim Tod) legt nur der Host ab, der Gast bekommt sie über GroundSync.
             TryPatch(harmony, typeof(ResourcesController), "DropResourceToCustomPos", nameof(BlockAlwaysWhenPuppet));
+            // Beim Tod eines Menschen nahe an Wohnhäusern greift das Spiel auf die eben abgelegte Kiste zu. Beim Gast gibt es
+            // die nicht (Zeile darüber) -> Fehler mitten im Sterben, die Figur blieb beim Gast als halb tote Figur stehen.
+            TryPatch(harmony, typeof(DropResourceOnDeathController), "HandleCharacterDeath", nameof(BlockAlwaysWhenPuppet));
 
             // Hauptquartier wählt nur der Host
             TryPatch(harmony, typeof(HqSetterController), "OnSelectionConfirmed", nameof(HqConfirmPrefix));
@@ -626,6 +652,44 @@ namespace IfzCoop
             return q == null || q.ForwardCancel(selectedRequest, structure);
         }
 
+        // EscMenuCanvas.ExitToMainMenu(): der Gast verlässt das Spiel von sich aus – Sitzung sauber beenden
+        private static void GuestExitMenuPrefix()
+        {
+            try
+            {
+                var s = CurrentSession;
+                if (s == null || s.Role != Role.Guest)
+                    return;
+                s.Leave("Hauptmenü gewählt", sendBye: true, backToMenu: false);
+                s.ShowNotice("Koop beendet (du bist ins Hauptmenü gegangen). Du kannst jederzeit wieder beitreten.", 12f);
+            }
+            catch (Exception e) { Plugin.Log.LogDebug("Gast ins Hauptmenü: " + e.Message); }
+        }
+        // GameSummaryPanel.ExitToMainMenu(): nach dem Spielende bleibt der Gast verbunden und wartet im Hauptmenü auf den Host
+        private static void GuestSummaryExitPrefix()
+        {
+            try
+            {
+                var s = CurrentSession;
+                if (s == null || s.Role != Role.Guest || s.GuestState != GuestState.InGame)
+                    return;
+                s.GuestAwaitHost("Warte auf den Host (neue Karte) ...");
+                s.ShowNotice("Du bleibst verbunden. Startet der Host eine neue Karte, lädst du automatisch. Trennen: F6.", 20f);
+            }
+            catch (Exception e) { Plugin.Log.LogDebug("Gast nach Spielende ins Hauptmenü: " + e.Message); }
+        }
+        private static readonly System.Reflection.FieldInfo QueuePanelStructureField =
+            AccessTools.Field(typeof(UI.InfoPanels.NestedUIElements.SquadRequestsQueuePanel), "_structure");
+        // SquadRequestsQueuePanel.HandleBarClicked(SquadProductionBar): Auftrag vorziehen – beim Gast als Wunsch an den Host
+        private static bool QueueBarClickPrefix(UI.InfoPanels.NestedUIElements.SquadRequestsQueuePanel __instance, UI.InfoPanels.NestedUIElements.SquadProductionBar squadProductionBar)
+        {
+            var sa = SquadActs;
+            if (sa == null || squadProductionBar == null)
+                return true;
+            try { return sa.GuestQueueSelect(QueuePanelStructureField?.GetValue(__instance) as Structure, squadProductionBar.SquadCreationRequest); }
+            catch (Exception e) { Plugin.Log.LogDebug("Warteschlange vorziehen: " + e.Message); return true; }
+        }
+
         // SquadsCreator.CreateSquadFromRequest / ReplenishGroup: Trupps entstehen beim Gast nur auf Ansage des Hosts.
         private static bool LocalSquadCreationPrefix()
         {
@@ -824,6 +888,21 @@ namespace IfzCoop
             if (Plugin.Instance?.Session?.Role != Role.Guest) return;
             AreaWorkSync.GuestProfitPostfix(__instance);
         }
+        private static bool WorkModePrefix(int workManagement)
+        {
+            var w = Plugin.Instance?.Session?.Works;
+            return w == null || w.GuestSetMode(workManagement);
+        }
+        private static void ForesterPlantPrefix(Gameplay.Units.Workers.PlantTreeWork __instance)
+        {
+            try { AreaWorkS?.HostOnPlant(__instance); }
+            catch (Exception e) { Plugin.Log.LogDebug("Förster pflanzt: " + e.Message); }
+        }
+        private static void ForesterRegrowthPostfix(Gameplay.ObjectOnMap.Tree tree)
+        {
+            try { AreaWorkS?.HostOnRegrowth(tree); }
+            catch (Exception e) { Plugin.Log.LogDebug("Förster Nachwuchs: " + e.Message); }
+        }
         // GatherableObjectContainer.RemoveGatherable(GatherableObject) – über das Ereignis OnDestroyedGatherable
         private static void GatherableGonePostfix(Gameplay.ObjectOnMap.GatherableObject gatherableObject)
         {
@@ -910,6 +989,9 @@ namespace IfzCoop
             if (__runOriginal) SquadActs?.HostSwapped(firstCharacter, secondCharacter, firstMemberStartIndex, secondMemberStartIndex, __state);
         }
         private static void SaExchangeEndPrefix(Controllers.Exchange.ExchangeWithSquadOffer __instance) => SquadActs?.GuestExchangeEnding(__instance);
+        private static void ExchangeMovePrefix(Controllers.Exchange.ExchangeStarter __instance) => Plugin.Instance?.Session?.Orders?.GuestExchangeMoveBefore(__instance);
+        private static void ExchangeMovePostfix(Controllers.Exchange.ExchangeStarter __instance) => Plugin.Instance?.Session?.Orders?.GuestExchangeMoveAfter(__instance);
+        private static void ExchangeMoveFailedPostfix(Controllers.Exchange.ExchangeStarter __instance) => Plugin.Instance?.Session?.Orders?.GuestExchangeMoveFailed(__instance);
         private static void SaExchangeEndPostfix() => SquadActs?.GuestExchangeEnded();
         // Group.SetGroupAsEmpty() (privat, aus CheckEmptiness)
         private static bool SaEmptyPrefix(Group __instance) => SquadActs == null || SquadActs.AllowSetEmpty(__instance);

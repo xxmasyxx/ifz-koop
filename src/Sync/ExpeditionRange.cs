@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using Expedition;
 using Gameplay.Rebuilding.Towers;
@@ -45,9 +46,62 @@ namespace IfzCoop.Sync
             }
             catch (Exception e)
             {
-                Plugin.Log.LogDebug("Antennen-Reichweite: " + e.Message);
+                Warn("Antennen-Reichweite", e);
             }
         }
+
+        private static readonly HashSet<string> Warned = new HashSet<string>();
+
+        /// <summary>Fehler mit der eigentlichen Ursache ins Log, jede Meldung nur einmal (bis 0.27.21 nur als Debug und ohne Ursache).</summary>
+        private static void Warn(string what, Exception e)
+        {
+            var inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+            string text = what + ": " + inner.GetType().Name + " " + inner.Message;
+            if (Warned.Count < 20 && Warned.Add(text))
+                Plugin.Log.LogWarning("IFZCOOP " + text + "\n" + inner.StackTrace);
+        }
+
+        /// <summary>
+        /// Felder, die freigeschaltet sind, aber kein Symbol haben. Das Spiel legt Symbole nur in dem Moment an, in dem ein Feld
+        /// freigeschaltet wird; geht dabei etwas schief (oder hört der Symbol-Verwalter noch nicht zu), bleibt das Feld für immer
+        /// ohne Symbol. Aus- und wieder einschalten holt es nach.
+        /// </summary>
+        private static void RebuildIcons(ExpeditionTilesInteraction ti)
+        {
+            var pm = UnityEngine.Object.FindObjectOfType<ExpeditionPoiIconsManager>();
+            if (pm == null || !(PoiField?.GetValue(pm) is System.Collections.IDictionary pois) || ti.Tiles == null)
+                return;
+            bool layer = true;
+            try { layer = Gameplay.MapLayers.ViewLayersController.ViewLayersData.IsLayerGroupActive(ScriptableObjectScripts.UI.ViewLayerGroupId.ScavengeGroup); } catch { }
+            int rebuilt = 0;
+            foreach (var t in ti.Tiles.Values.ToList())
+            {
+                if (t == null || !t.IsInteractionEnable)
+                    continue;
+                var tt = t.TilerTile;
+                if (tt == null || !tt.Scavengable || tt.IsScavenged() || pois.Contains(tt.Coords))
+                    continue;
+                try
+                {
+                    t.Disable();
+                    t.Enable();
+                    if (pois.Contains(tt.Coords))
+                    {
+                        rebuilt++;
+                        if (layer && pois[tt.Coords] is UI.MapIcons.PoisIconContainer c)
+                            c.Activate();
+                    }
+                }
+                catch (Exception e) { Warn("Umgebungs-Symbol " + tt.Coords, e); }
+            }
+            if (rebuilt > 0)
+            {
+                IconsRebuilt += rebuilt;
+                Plugin.Log.LogWarning($"IFZCOOP Umgebungs-Symbole nachgebaut: {rebuilt}");
+            }
+        }
+
+        public static int IconsRebuilt { get; private set; }
 
         private static void Repair()
         {
@@ -81,7 +135,8 @@ namespace IfzCoop.Sync
             if (ti == null || UpdateRangeMethod == null)
                 return;
             int before = CountEnabled(ti);
-            UpdateRangeMethod.Invoke(ti, null);
+            try { UpdateRangeMethod.Invoke(ti, null); }
+            catch (Exception e) { Warn("Umgebungsfelder freischalten", e); }
             Refreshes++;
             int after = CountEnabled(ti);
             if (after > before)
@@ -89,6 +144,7 @@ namespace IfzCoop.Sync
                 TilesWoken += after - before;
                 Plugin.Log.LogWarning($"IFZCOOP Umgebungsfelder freigeschaltet: {before} -> {after}");
             }
+            RebuildIcons(ti);
         }
 
         private static int CountEnabled(ExpeditionTilesInteraction ti)
@@ -148,7 +204,7 @@ namespace IfzCoop.Sync
                 try { layer = Gameplay.MapLayers.ViewLayersController.ViewLayersData.IsLayerGroupActive(ScriptableObjectScripts.UI.ViewLayerGroupId.ScavengeGroup); } catch { }
                 sb.Append(" scavLayer=").Append(layer ? 1 : 0)
                   .Append(" added=").Append(AntennasAdded).Append(" rangesFixed=").Append(RangesFixed)
-                  .Append(" refreshes=").Append(Refreshes).Append(" woken=").Append(TilesWoken);
+                  .Append(" refreshes=").Append(Refreshes).Append(" woken=").Append(TilesWoken).Append(" iconsRebuilt=").Append(IconsRebuilt);
                 return sb.ToString();
             }
             catch (Exception e)

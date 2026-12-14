@@ -44,6 +44,8 @@ namespace IfzCoop.Sync
             // Übersicht je Berufsart
             LZero = 11, LMax = 12, LAdd = 13, LRemove = 14, LAddMax = 15, LRemoveAll = 16, LPriority = 17,
             Alarm = 20,
+            // Arbeits-Modus (einfach / mit Wichtigkeit) aus dem Anpassen-Fenster, ab 0.27.22
+            Mode = 21,
         }
 
         private readonly Session _session;
@@ -56,6 +58,7 @@ namespace IfzCoop.Sync
         public int Unassigned { get; private set; }
         public int AssignFailed { get; private set; }
         public int LimitsFixed { get; private set; }
+        public int ModeChanged { get; private set; }
         private readonly Dictionary<string, int> _hostLimits = new Dictionary<string, int>();
         private static readonly AccessTools.FieldRef<WorkBase, int> InitialMaxField =
             AccessTools.FieldRefAccess<WorkBase, int>("_initialMaxWorkers");
@@ -294,6 +297,12 @@ namespace IfzCoop.Sync
                     if (flag && !wc.IsAlarm) wc.StartAlarm();
                     else if (!flag && wc.IsAlarm) wc.StopAlarm();
                 }
+                else if (op == Op.Mode)
+                {
+                    var gc = GameAccess.Game<GameCustomization.GameCustomize>();
+                    if (gc != null && (arg == 0 || arg == 1) && gc.WorkManagement != arg)
+                        gc.SetWorkManagement(arg);
+                }
                 else if (op < Op.LZero)
                 {
                     var work = Find(key);
@@ -414,6 +423,21 @@ namespace IfzCoop.Sync
         // ================================================================ Gast
 
         private bool GuestCanAsk => _session.Role == Role.Guest && _session.GuestControlsLocked && !UnitSync.NetApplying;
+
+        /// <summary>
+        /// Prefix GameCustomize.SetWorkManagement (Anpassen-Fenster im Esc-Menü). Beim Gast als Wunsch an den Host; der Modus
+        /// selbst kommt mit dem Arbeit-Stand zurück. Bis 0.27.21 stellte der Gast nur sein eigenes Spiel um.
+        /// </summary>
+        public bool GuestSetMode(int mode)
+        {
+            if (_session.Role != Role.Guest || !_session.GuestControlsLocked || UnitSync.NetApplying)
+                return true;
+            int have = -1;
+            try { have = GameAccess.Game<GameCustomization.GameCustomize>()?.WorkManagement ?? -1; } catch { }
+            if (have != mode && (mode == 0 || mode == 1))
+                Send(Op.Mode, "", 0, mode, false);
+            return false;
+        }
 
         private void Send(Op op, string key, int emp, int arg, bool flag)
         {
@@ -537,6 +561,18 @@ namespace IfzCoop.Sync
             UnitSync.NetApplying = true;
             try
             {
+                // Arbeits-Modus des Hosts (wurde bis 0.27.21 gelesen, aber nie gesetzt)
+                try
+                {
+                    var gc = GameAccess.Game<GameCustomization.GameCustomize>();
+                    if (gc != null && (mode == 0 || mode == 1) && gc.WorkManagement != mode)
+                    {
+                        gc.SetWorkManagement(mode);
+                        ModeChanged++;
+                        Plugin.Log.LogInfo($"IFZCOOP work mode {mode}");
+                    }
+                }
+                catch (Exception e) { Plugin.Log.LogDebug("Arbeits-Modus: " + e.Message); }
                 Apply(wc, alarm, emp, host);
                 Applied++;
             }
@@ -656,6 +692,8 @@ namespace IfzCoop.Sync
                         Unassign(ch);
                     bool ok = false;
                     try { ok = w.AddWorker(ch); } catch (Exception e) { Plugin.Log.LogDebug($"Arbeiter {id} → {kv.Key}: {e.Message}"); }
+                    // Försterhütte, Sägewerk, Reparaturtrupp geben auch bei Erfolg „false“ zurück: an der Liste prüfen
+                    if (!ok) { try { ok = w.Workers.Contains(ch); } catch { } }
                     if (ok) Assigned++;
                     else AssignFailed++;
                 }
@@ -737,6 +775,6 @@ namespace IfzCoop.Sync
         }
 
         public string StatusLine() =>
-            $"workApplied={Applied} reapplied={Reapplied} staleRemoved={StaleRemoved} assigned={Assigned} unassigned={Unassigned} assignFailed={AssignFailed} limitsFixed={LimitsFixed} missingWorks={MissingWorks} requestsSent={RequestsSent} requestsDone={RequestsDone}";
+            $"workApplied={Applied} reapplied={Reapplied} staleRemoved={StaleRemoved} assigned={Assigned} unassigned={Unassigned} assignFailed={AssignFailed} limitsFixed={LimitsFixed} modeChanged={ModeChanged} missingWorks={MissingWorks} requestsSent={RequestsSent} requestsDone={RequestsDone}";
     }
 }
